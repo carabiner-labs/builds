@@ -1,0 +1,55 @@
+# Spike: what a workflow's own token may publish. Throwaway.
+name: publisher-spike
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  spike:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Try to publish with the job's token
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.run_id }}
+        run: |
+          set -u
+          owner="$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+          mkdir img && cd img
+          echo "publisher spike, run $RUN" > spike.txt
+          printf 'FROM scratch\nCOPY spike.txt /spike.txt\n' > Dockerfile
+          docker build -q -t spike:plain .
+          cd ..
+
+          try() { # label, image name
+            docker tag spike:plain "ghcr.io/$owner/$2:run-$RUN"
+            if out="$(docker push "ghcr.io/$owner/$2:run-$RUN" 2>&1)"; then
+              echo "RESULT $1: PUSHED ghcr.io/$owner/$2:run-$RUN"
+            else
+              echo "RESULT $1: REFUSED: $(echo "$out" | tail -1)"
+            fi
+          }
+
+          try "new package"                                      "actions-spike-new-$RUN"
+          try "the same package again"                           "actions-spike-new-$RUN"
+          try "existing package that admits this repository"     "builds"
+          try "existing package that admits nothing"             "spike-closed"
+
+          # A release in this repository, with a file.
+          if gh release create "spike-$RUN" --repo "$REPO" --title "spike $RUN" --notes "throwaway" img/spike.txt >/dev/null 2>err.txt; then
+            echo "RESULT release with a file, this repository: CREATED spike-$RUN"
+          else
+            echo "RESULT release with a file, this repository: REFUSED: $(tail -1 err.txt)"
+          fi
+
+          # What the new package looks like.
+          gh api "orgs/$OWNER/packages/container/actions-spike-new-$RUN" -q '{name, visibility, repository: .repository.full_name}' 2>&1 | sed 's/^/new package: /'
