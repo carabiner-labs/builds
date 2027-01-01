@@ -1,0 +1,42 @@
+# Spike: does a check run an App creates start a workflow, and what does
+# the job's identity token say of where it runs? Throwaway.
+#
+# It runs for every check run of the repository and prints, for each:
+# the check (its name, the App that made it, its commit), what the job
+# runs at (GITHUB_REF, GITHUB_SHA), and the claims of the identity token
+# GitHub issues the job. The token itself is never printed.
+name: check-spike
+on:
+  check_run:
+    types: [created, completed]
+
+permissions:
+  id-token: write
+
+jobs:
+  spike:
+    runs-on: ubuntu-latest
+    steps:
+      - name: What started the job, and who it says it is
+        env:
+          CHECK_NAME: ${{ github.event.check_run.name }}
+          CHECK_APP: ${{ github.event.check_run.app.slug }}
+          CHECK_SHA: ${{ github.event.check_run.head_sha }}
+          CHECK_STATUS: ${{ github.event.check_run.status }}
+          CHECK_ACTION: ${{ github.event.action }}
+        run: |
+          set -euo pipefail
+          echo "CHECK name=${CHECK_NAME} app=${CHECK_APP} action=${CHECK_ACTION} status=${CHECK_STATUS} head_sha=${CHECK_SHA}"
+          echo "JOB GITHUB_EVENT_NAME=${GITHUB_EVENT_NAME} GITHUB_REF=${GITHUB_REF} GITHUB_SHA=${GITHUB_SHA}"
+
+          token="$(curl -sS --fail-with-body -G \
+            -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            --data-urlencode "audience=https://spike.invalid" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}" | jq -r '.value')"
+          echo "::add-mask::${token}"
+
+          # The token's claims: its middle part, base64url with no padding.
+          payload="$(printf '%s' "${token}" | cut -d. -f2 | tr '_-' '/+')"
+          while [ $(( ${#payload} % 4 )) -ne 0 ]; do payload="${payload}="; done
+          echo "CLAIMS"
+          printf '%s' "${payload}" | base64 -d | jq '{sub, ref, ref_type, sha, event_name, repository, repository_id, repository_owner, workflow_ref, job_workflow_ref, aud}'
